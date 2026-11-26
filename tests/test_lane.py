@@ -1,0 +1,80 @@
+import os, sys, unittest
+import numpy as np, cv2
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'src'))
+sys.path.insert(0, os.path.join(HERE, '..', 'tools'))
+from jetracer_llm import lane as L
+import sim_track as S
+
+
+def road(dx=0, road_c=(30, 30, 30), floor=(230, 230, 230)):
+    """Straight road in perspective, vanishing point shifted by dx px (+ = bends right)."""
+    img = np.zeros((224, 224, 3), np.uint8)
+    img[:] = floor
+    img[:70] = 150
+    pts = np.array([[112 - 8 + dx, 75], [112 + 8 + dx, 75], [210, 223], [14, 223]])
+    cv2.fillPoly(img, [pts], road_c)
+    cv2.polylines(img, [pts], True, (20, 110, 240), 3)
+    return img
+
+
+def settle(img, n=20, **kw):
+    f = L.LaneFollower(**kw)
+    f.learn_road([img])
+    for k in range(n):
+        r = f.update(img, k / 15.0)
+    return f, r
+
+
+class Lane(unittest.TestCase):
+    def test_straight_steers_little_and_drives(self):
+        r = settle(road())[1]
+        self.assertFalse(r['lost'])
+        self.assertLess(abs(r['steer']), 0.1)
+        self.assertGreater(r['throttle'], 0.6)
+
+    def test_sign_right_is_positive(self):
+        self.assertGreater(settle(road(60))[1]['steer'], 0.2)
+        self.assertLess(settle(road(-60))[1]['steer'], -0.2)
+
+    def test_dark_floor_needs_only_the_line(self):
+        r = settle(road(floor=(45, 45, 45)))[1]
+        self.assertFalse(r['lost'])
+        self.assertLess(abs(r['steer']), 0.1)
+
+    def test_lost_holds_then_stops(self):
+        f, r = settle(road(40))
+        blank = np.full((224, 224, 3), 230, np.uint8)
+        t = 19 / 15.0
+        r1 = f.update(blank, t + 0.2)
+        self.assertTrue(r1['lost'])
+        self.assertGreater(r1['throttle'], 0.0)
+        self.assertEqual(r1['steer'], r['steer'])
+        self.assertEqual(f.update(blank, t + 1.0)['throttle'], 0.0)
+
+    def test_never_seen_means_no_throttle(self):
+        f = L.LaneFollower()
+        f.road = np.array([20.0, 128.0, 128.0])
+        self.assertEqual(f.update(np.full((224, 224, 3), 230, np.uint8), 0.0)['throttle'], 0.0)
+
+    def test_unknown_parameter_rejected(self):
+        self.assertRaises(ValueError, L.LaneFollower, kpp=1.0)
+
+    def test_outputs_bounded(self):
+        rng = np.random.RandomState(0)
+        f = L.LaneFollower()
+        for k in range(40):
+            r = f.update(rng.randint(0, 255, (224, 224, 3)).astype(np.uint8), k * 0.05)
+            self.assertTrue(-1 <= r['steer'] <= 1 and 0 <= r['throttle'] <= 1)
+
+
+class ClosedLoop(unittest.TestCase):
+    def test_bend_of_the_sample_track(self):
+        for rev in (False, True):
+            r = S.run(S.Track(), S.Camera(), laps=0.25, seconds=60, reverse=rev)
+            self.assertTrue(r['ok'], r)
+            self.assertLess(r['off'], 0.01)
+
+
+if __name__ == '__main__':
+    unittest.main()

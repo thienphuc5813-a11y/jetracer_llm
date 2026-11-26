@@ -1,0 +1,36 @@
+# All thresholds are provisional. MEASURE the ones marked MEASURE on the real car.
+vehicle:
+  wheelbase: 0.17        # m, MEASURE
+  width: 0.20            # m, MEASURE
+  lateral_margin: 0.05   # m
+  brake_decel: 1.5       # m/s^2, MEASURE with tools/measure_braking.py (ESC may coast!)
+  safety_margin: 0.10    # m
+  loop_budget: 0.30      # s
+  lidar_offset_x: 0.10   # m, rear axle -> LiDAR, MEASURE
+  front_offset: 0.25     # m, rear axle -> front bumper, MEASURE
+  rear_offset: 0.06      # m, rear axle -> rear bumper, MEASURE
+  lidar_yaw_deg: 0       # added to every beam; 180 if angle 0 looks backwards, MEASURE
+  lidar_flip: false      # true if angles grow clockwise, MEASURE
+verifier:
+  min_returns: 2
+  clear_frames: 3
+  crawl_speed: 0.3       # m/s, LiDAR-only speed cap when the camera is unhealthy
+  cam_max_range: 2.0     # m, farthest range the camera channel is trusted
+  cam_bad_policy: crawl  # crawl | stop : what to do when only the camera is unhealthy
+  cam_blind_range: 0.45  # m from rear axle; closer than this the camera may lose the obstacle. MEASURE
+  latch_frames: 0        # 0 = until the car has passed it or /verifier_reset; N>0 = also after N cycles
+  react_time: 0.20       # s, control period + actuator delay, MEASURE
+  match_dist: 0.25       # m, a candidate this close to the previous one is the same obstacle
+  cmd_timeout: 0.3       # s without /cmd_candidate -> publish stop
+health:
+  max_age: 0.15          # s, camera image
+  lidar_max_age: 0.40    # s; ~2x the real scan period (rostopic hz /scan)
+  detector_max_age: 0.30 # s, low-obstacle detector heartbeat (/lowobj_footprints)
+  require_detector: true
+  frozen_frames: 5
+  lidar_min_valid_frac: 0.5
+  lidar_sector_deg: 120
+  lum_lo: 25
+  lum_hi: 230
+  a_max: 0.35            # fraction of road ROI flagged anomalous
+  recover_frames: 3

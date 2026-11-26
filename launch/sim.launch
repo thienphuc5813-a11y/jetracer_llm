@@ -1,0 +1,27 @@
+<launch>
+  <!-- roslaunch jetracer_llm sim.launch obstacle:=low fault:=none -->
+  <arg name="obstacle"      default="low"/>   <!-- low | inplane | both -->
+  <arg name="fault"         default="none"/>  <!-- none | camera_dropout | camera_black | lidar_dropout | detector_dropout -->
+  <arg name="fault_time"    default="1.0"/>
+  <arg name="bumper_x"      default="0.25"/>  <!-- rear axle -> front bumper (ESTIMATE; measure) -->
+  <arg name="latency"       default="0.10"/>  <!-- actuator delay (ESTIMATE; measure) -->
+  <arg name="sim_brake"     default="1.5"/>   <!-- REAL braking of the sim car; != verifier brake_decel to test sensitivity -->
+  <arg name="cam_min_range" default="0.3"/>   <!-- nearest distance the camera still sees an obstacle -->
+  <arg name="blind"         default="0.45"/>  <!-- verifier cam_blind_range; must be >= cam_min_range + ~0.15 -->
+
+  <node pkg="jetracer_llm" type="verifier_node.py" name="verifier" output="screen">
+    <rosparam command="load" file="$(find jetracer_llm)/config/params.yaml"/>
+    <param name="verifier/cam_blind_range" value="$(arg blind)"/>
+  </node>
+
+  <!-- required=true: when the sim ends, shut everything down -->
+  <node pkg="jetracer_llm" type="sim_world_node.py" name="sim_world" output="screen" required="true">
+    <param name="obstacle"      value="$(arg obstacle)"/>
+    <param name="fault"         value="$(arg fault)"/>
+    <param name="fault_time"    value="$(arg fault_time)"/>
+    <param name="bumper_x"      value="$(arg bumper_x)"/>
+    <param name="latency"       value="$(arg latency)"/>
+    <param name="sim_brake"     value="$(arg sim_brake)"/>
+    <param name="cam_min_range" value="$(arg cam_min_range)"/>
+  </node>
+</launch>
