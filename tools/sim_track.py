@@ -15,7 +15,10 @@ import math
 import os
 import sys
 from collections import deque
-import cv2
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:
+    raise SystemExit('OpenCV is required; install it with "pip install opencv-python"')
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'src'))
@@ -30,7 +33,10 @@ CAR_W, FRONT = 0.18, 0.25
 
 
 class Track(object):
-    def __init__(self, road_w=0.45, floor='white', line=True, light=1.0, road_l=30):
+    def __init__(self, road_w=0.45, floor='white', line=True, light=1.0, road_l=30, line_col=(20, 110, 240),
+                 glare=0, shade=0.0):
+        """floor 'red' + line_col white = the organiser's test mat (btc photo).
+        glare: number of bright grey reflections painted on the road; shade: +- lightness drift of the road."""
         src = cv2.imread(TRACK)
         if src is None:
             raise SystemExit('missing ' + TRACK)
@@ -41,18 +47,32 @@ class Track(object):
         self.road = lab == (1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA])))
         self.mpp = road_w / (ROAD_PX * UP)                         # metres per pixel
         col = {'white': (235, 235, 235), 'grey': (120, 120, 120), 'dark': (45, 45, 45),
-               'wood': (90, 140, 180)}[floor]
+               'wood': (90, 140, 180), 'red': (95, 80, 220)}[floor]
         rng = np.random.RandomState(0)
         img = np.empty(big.shape, np.float32)
         img[:] = col
         img[self.road] = (road_l, road_l, road_l)
+        if shade:                                                  # slow lightness drift along the road
+            h, w = self.road.shape
+            g = cv2.resize(rng.uniform(-1, 1, (6, 12)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
+            img[self.road] += (shade * g[self.road])[:, None]
+        if glare:                                                  # specular patches lying on the road
+            ys, xs = np.where(self.road)
+            pat = np.zeros(self.road.shape, np.uint8)
+            for k, i in enumerate(rng.choice(len(xs), glare, replace=False)):
+                ax = int(rng.uniform(0.03, 0.12) / self.mpp)
+                cv2.ellipse(pat, (int(xs[i]), int(ys[i])), (ax, max(2, int(ax * rng.uniform(0.2, 0.6)))),
+                            rng.uniform(0, 180), 0, 360, k % 4 + 1, -1)
+            for k in range(4):                                     # four brightness levels
+                img[(pat == k + 1) & self.road] = road_l + 60 + 35 * k
         if line:
             k = max(3, int(0.02 / self.mpp)) | 1                   # ~2 cm border line
             edge = cv2.dilate(self.road.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
-            img[edge & ~self.road] = (20, 110, 240)
+            img[edge & ~self.road] = line_col
         img += rng.randint(-6, 7, img.shape[:2]).astype(np.float32)[:, :, None]
         self.img = np.clip(img * light, 0, 255).astype(np.uint8)
         self.boxes = []                # (x, y, half_x, half_y, height, bgr)
+        self.edge = cv2.distanceTransform(self.road.astype(np.uint8), cv2.DIST_L2, 5) * self.mpp   # m to the line
         self._geodesic()
 
     def _geodesic(self):
@@ -124,6 +144,14 @@ class Track(object):
         r[(rng.rand(n) < drop) | (r < 0.15) | (r > 8.0)] = np.inf
         return r
 
+    def clearance(self, x, y):
+        """m from (x, y) to the border line; 0 = on or beyond the line"""
+        u, v = self.px(x, y)
+        u, v = int(round(u)), int(round(v))
+        if 0 <= v < self.edge.shape[0] and 0 <= u < self.edge.shape[1]:
+            return float(self.edge[v, u])
+        return 0.0
+
     def car_hits(self, x, y, yaw, w=0.20, front=0.25, rear=0.06):
         c, s = math.cos(yaw), math.sin(yaw)
         f = np.linspace(-rear, front, 14)
@@ -182,7 +210,9 @@ class Camera(object):
 def run(trk, cam, vmax=0.8, reverse=False, seconds=240, laps=2, fps=15, delay=0.10, servo_tau=0.10,
         y0=0.0, yaw0=0.0, seed=0, save=None, lane_kw=None, steer_trim=0.0,
         avoid_kw=None, start=None, lidar_hz=7.0, lidar_delay=0.10, lidar_fail=None, poles=(), lidar_yaw=0.0,
-        stuck=6.0):
+        stuck=6.0, grip=None):
+    """grip: largest lateral acceleration [m/s^2] the tyres hold (None = no slip). Above it the car
+    turns less than the wheels point (understeer), as on the glossy mat."""
     rng = np.random.RandomState(seed)
     x, y = (300 + 40) * UP * trk.mpp, (255 + 40) * UP * trk.mpp + y0
     x += -0.15 if reverse else 0.15
@@ -198,6 +228,7 @@ def run(trk, cam, vmax=0.8, reverse=False, seconds=240, laps=2, fps=15, delay=0.
     sub = 5
     dt = 1.0 / fps / sub
     last, total, off, off_centre, n, t, vs = trk.progress(x, y), 0.0, 0, 0, 0, 0.0, []
+    margin = 9.0                                                   # smallest wheel-to-line distance seen
     frames = int(seconds * fps)
     for k in range(frames):
         img = cam.view(trk, x, y, yaw, rng)
@@ -217,9 +248,10 @@ def run(trk, cam, vmax=0.8, reverse=False, seconds=240, laps=2, fps=15, delay=0.
             o = av.update(sc, r, t, frac)
             whys.append(o['why'].split(',')[0])
         st = r['steer'] if o['steer'] is None else o['steer']
-        frac = r['throttle'] * o['scale']
+        frac = lf.ramp(r['throttle'] * o['scale'], t)
         if av is not None:
             frac = av.gate(sc, st, frac)
+        lf.applied(frac)
         if o['steer'] is not None:
             lf.steer = st                                          # bumpless return to lane following
         pend.append((t + delay, st, frac))
@@ -231,18 +263,23 @@ def run(trk, cam, vmax=0.8, reverse=False, seconds=240, laps=2, fps=15, delay=0.
                 tgt = (a, b)
             delta += (max(-1, min(1, tgt[0] + steer_trim)) * STEER_MAX - delta) * dt / servo_tau
             v += max(-2.0 * dt, min(1.5 * dt, tgt[1] * vmax - v))
-            yaw += v / WHEELBASE * math.tan(delta) * dt            # y axis points down: + = right
+            k = math.tan(delta) / WHEELBASE
+            if grip is not None and v > 0.05:
+                k = math.copysign(min(abs(k), grip / (v * v)), k)  # tyres slide: less turn than steered
+            yaw += v * k * dt                                      # y axis points down: + = right
             x += v * math.cos(yaw) * dt
             y += v * math.sin(yaw) * dt
             t += dt
         c, s = math.cos(yaw), math.sin(yaw)
         wheels = [(fx, sy * CAR_W / 2) for fx in (0.0, WHEELBASE) for sy in (-1, 1)]
         if trk.boxes and trk.car_hits(x, y, yaw):
-            return dict(ok=False, why='HIT at %.2f m/s [%s]' % (v, o.get('why')), laps=total, t=t, off=off / max(1, n), v=np.mean(vs), x=x, y=y, whys=whys)
+            return dict(ok=False, why='HIT at %.2f m/s [%s]' % (v, o.get('why')), laps=total, t=t, off=off / max(1, n), v=np.mean(vs), x=x, y=y, whys=whys, margin=margin)
         still = still + 1.0 / fps if v < 0.02 and t > 1 else 0.0
         if still > stuck:
-            return dict(ok=False, why='STOPPED [%s]' % o.get('why'), laps=total, t=t, off=off / max(1, n), v=np.mean(vs), x=x, y=y, whys=whys)
+            return dict(ok=False, why='STOPPED [%s]' % o.get('why'), laps=total, t=t, off=off / max(1, n), v=np.mean(vs), x=x, y=y, whys=whys, margin=margin)
         out = sum(not trk.on_road(x + fx * c - ly * s, y + fx * s + ly * c) for fx, ly in wheels)
+        if t > 1:
+            margin = min([margin] + [trk.clearance(x + fx * c - ly * s, y + fx * s + ly * c) for fx, ly in wheels])
         n += 1
         off += out > 0
         vs.append(v)
@@ -257,10 +294,10 @@ def run(trk, cam, vmax=0.8, reverse=False, seconds=240, laps=2, fps=15, delay=0.
         if pr is not None:
             last = pr
         if off_centre > fps * 0.7:
-            return dict(ok=False, why='left the road', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys)
+            return dict(ok=False, why='left the road', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys, margin=margin)
         if total >= laps:
-            return dict(ok=True, why='done', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys)
-    return dict(ok=False, why='timeout', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys)
+            return dict(ok=True, why='done', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys, margin=margin)
+    return dict(ok=False, why='timeout', laps=total, t=t, off=off / n, v=np.mean(vs), x=x, y=y, whys=whys, margin=margin)
 
 
 def show(name, r):

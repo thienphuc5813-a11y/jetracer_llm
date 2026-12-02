@@ -41,6 +41,11 @@ DEFAULTS = dict(
     edge_over=0.04,     # m, how far the body may reach over the road edge
     seg=0.28, reach=0.80,   # m, first path segment and total path length
     min_points=2,
+    confirm=2,          # an obstacle beyond `instant` must be seen in this many consecutive scans at about the
+                        # same place before the car swerves (bumpy floor / car pitching = LiDAR hits the floor once)
+    confirm_d=0.12,     # m, "same place" between two scans
+    instant=0.25,       # m ahead of the bumper: closer returns act at once (no confirmation); the verifier
+                        # gate brakes for every return in the corridor anyway, confirmed or not
     hold=0.5,           # s, stay in planner mode after the obstacle disappears
     slow=0.6,           # throttle factor in planner mode
     no_lidar=0.6,       # throttle factor without usable LiDAR
@@ -156,6 +161,7 @@ class Avoider(object):
 
     def reset(self):
         self.t_obs, self.prev, self.gated = None, 0.0, False
+        self.t_scan, self.t_seen, self.seen, self.n_seen, self.n_gate = None, None, np.zeros((0, 2)), 0, 0
         p = self.p
         self.ver = V.Verifier(V.make_params(dict(
             wheelbase=p['wheelbase'], width=p['car_w'], lateral_margin=p['gate_side'],
@@ -229,12 +235,34 @@ class Avoider(object):
         road = np.where(self.known, m[self.v, self.u] > 0, True)
         on = self._on_road(pts, road)
         ahead = on & (pts[:, 0] < p['front'] + p['look']) & (pts[:, 0] > p['front'] - 0.15)
-        if ahead.sum() >= p['min_points'] or self.gated:     # stopped by the verifier: look for a way out
+        if self._confirmed(pts[ahead], t, scan[1], frac):
             self.t_obs = t
         if self.t_obs is None or t - self.t_obs > p['hold']:
             self.t_obs, self.prev = None, lane['steer']
             return self._out(None, 1.0, False, 'clear')
         return self._plan(pts, road, lane)
+
+    def _confirmed(self, cand, t, age, frac):
+        """True if the returns ahead are a real obstacle, not a one-scan floor hit.
+        Close returns (within `instant` of the bumper) count at once; farther ones only after `confirm`
+        consecutive scans with returns at about the same place. A verifier stop counts the same way."""
+        p = self.p
+        enough = len(cand) >= p['min_points']
+        if self.t_scan is None or abs((t - age) - self.t_scan) > 0.02:          # a new scan arrived
+            self.t_scan = t - age
+            self.n_gate = self.n_gate + 1 if self.gated else 0
+            if enough:
+                old = self.seen
+                if self.t_seen is not None and len(old):      # where last scan's returns are now
+                    old = old - [self.p['v_full'] * frac * (t - self.t_seen), 0.0]
+                same = len(old) and (np.hypot(cand[:, None, 0] - old[None, :, 0], cand[:, None, 1] - old[None, :, 1])
+                                     .min(axis=1) <= p['confirm_d']).sum() >= p['min_points']
+                self.n_seen = self.n_seen + 1 if same else 1
+                self.seen, self.t_seen = cand, t
+            else:
+                self.n_seen, self.seen = 0, np.zeros((0, 2))
+        close = enough and (cand[:, 0] < p['front'] + p['instant']).sum() >= p['min_points']
+        return close or (enough and self.n_seen >= p['confirm']) or self.n_gate >= max(1, p['confirm'])
 
     def _on_road(self, pts, road):
         """a return is on the road if the ground just in front of it (towards the camera) is road"""

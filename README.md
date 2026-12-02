@@ -1,6 +1,7 @@
 # jetracer_llm (Team LLM)
 
-Di lab: doc HUONG_DAN_LAB.md truoc.
+Di lab: doc HUONG_DAN_LAB.md truoc. Vong chung ket (Smart City): HUONG_DAN_CHUNG_KET.md,
+chuong trinh tools/city_run.py, train model bien bao tools/train_signs.py.
 
 Mot goi catkin duy nhat. Loi (verifier, health, latency) la Python thuan, tuong thich 2.7 va 3.
 

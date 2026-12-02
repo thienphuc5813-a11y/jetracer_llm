@@ -45,11 +45,11 @@ FRAME_TIMEOUT, LOOP_TIMEOUT = 0.25, 0.35
 class FrameSource(object):
     """Latest frame from jetcam, with arrival time. Old frames are dropped, never queued."""
 
-    def __init__(self):
+    def __init__(self, width=224, height=224):
         from jetcam.csi_camera import CSICamera
         self.cond = threading.Condition()
         self.frame, self.t, self.seq = None, 0.0, 0
-        self.cam = CSICamera(width=224, height=224, capture_width=1280, capture_height=720, capture_fps=30)
+        self.cam = CSICamera(width=width, height=height, capture_width=1280, capture_height=720, capture_fps=30)
         self.cam.observe(self._on, names='value')
         self.cam.running = True
 
@@ -255,6 +255,9 @@ def drive(a, kw, akw, source=None, car=None):
                 frames.append(g[0])
         road = lf.learn_road(frames)
         print('road colour (Lab): %s' % road.round(0))
+        if road[0] > 130:
+            print('WARNING: the learnt road is bright (L %.0f > 130) for a black road: is the car standing on a '
+                  'reflection or the border? Move it and restart.' % road[0])
         r = lf.update(frames[-1], time.monotonic())
         cv2.imwrite(os.path.join(run_dir, 'start_check.png'), L.overlay(frames[-1], r))
         print('visible road %.0f%%, lost=%s, steer=%.2f  (see %s/start_check.png)' % (
@@ -269,6 +272,12 @@ def drive(a, kw, akw, source=None, car=None):
             return fit
         if r['lost']:
             raise RuntimeError('no lane in the start picture: check start_check.png before driving')
+        if abs(r['steer']) > 0.5:
+            print('WARNING: steer %.2f in the start picture. On a straight it should be near 0: the green road area '
+                  'is probably wrong (reflection / border taken as road, see start_check.png) or the car stands '
+                  'crooked. Fix that before driving.' % r['steer'])
+            if a.yes and not a.dry_run:
+                raise RuntimeError('start steer %.2f with --yes: refusing to drive blind' % r['steer'])
         if a.lidar:
             got = to_points(rx.latest(), av.p)
             if got is None or got[1] > av.p['max_age']:
@@ -307,12 +316,13 @@ def drive(a, kw, akw, source=None, car=None):
                                                angle_min=got[0]['angle_min'], angle_inc=got[0]['angle_inc'],
                                                ranges=[round(z, 3) if z < 1e3 else None for z in got[0]['ranges']])) + '\n')
             t1 = time.monotonic()
-            want = frac = r['throttle'] * o['scale']
+            want = frac = lf.ramp(r['throttle'] * o['scale'], t_cap)   # soft start / gentle speed-up
             if av is not None:
                 frac = av.gate(scan, r['steer'], want)      # verifier: the last word on speed
                 if frac < want:
                     o = dict(o, why=o['why'] + ' | verifier %s' % ('STOP' if frac <= 0 else 'slower'))
                     gated += 1
+            lf.applied(frac)
             thr = throttle_of(frac, a.min_throttle, a.max_throttle)
             car.drive(r['steer'], thr)
             t2 = time.monotonic()

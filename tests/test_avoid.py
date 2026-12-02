@@ -100,9 +100,14 @@ class Decide(unittest.TestCase):
         own = np.array([[0.05, 0.09], [0.05, 0.091], [0.15, 0.09], [0.16, -0.09]])
         self.assertEqual(A.Avoider().update((own, 0.0, 1.0), self.lane(), 0.0, 1.0)['why'], 'clear')
 
+    def two_scans(self, a, pts):
+        """the same obstacle in two consecutive scans (0.2 s apart, car standing)"""
+        a.update((pts, 0.0, 1.0), self.lane(), 0.0)
+        return a.update((pts, 0.0, 1.0), self.lane(), 0.2)
+
     def test_lidar_lost_while_avoiding_stops_until_back(self):
         a, box = A.Avoider(), np.array([[0.6, y] for y in np.linspace(-0.07, 0.07, 15)])
-        self.assertFalse(a.update((box, 0.1, 1.0), self.lane(), 0.0)['stop'])
+        self.assertFalse(self.two_scans(a, box)['stop'])
         for t in (0.1, 5.0):
             self.assertTrue(a.update(None, self.lane(), t)['stop'])
         self.assertEqual(a.update((np.zeros((0, 2)), 0.1, 1.0), self.lane(), 6.0)['why'], 'clear')
@@ -127,8 +132,30 @@ class Decide(unittest.TestCase):
     def test_turns_away_from_obstacle(self):
         for sign in (-1, 1):
             box = np.array([[0.55, sign * (0.05 + 0.02 * k)] for k in range(-4, 6)])
-            o = A.Avoider().update((box, 0.0, 1.0), self.lane(), 0.0)
+            o = self.two_scans(A.Avoider(), box)
             self.assertLess(o['steer'] * sign, 0.0)
+
+    def test_one_scan_floor_hit_does_not_swerve(self):
+        # bumpy mat: the car pitches, the LiDAR sees the floor ahead in ONE scan only
+        a, hit = A.Avoider(), np.array([[0.65, y] for y in np.linspace(-0.04, 0.04, 5)])
+        self.assertEqual(a.update((hit, 0.0, 1.0), self.lane(), 0.0)['why'], 'clear')
+        self.assertEqual(a.update((np.zeros((0, 2)), 0.0, 1.0), self.lane(), 0.2)['why'], 'clear')
+
+    def test_floor_hits_at_different_places_are_not_confirmed(self):
+        a = A.Avoider()
+        for k, y in enumerate((-0.15, 0.15, -0.15, 0.15)):
+            hit = np.array([[0.65, y + d] for d in (-0.02, 0.0, 0.02)])
+            self.assertEqual(a.update((hit, 0.0, 1.0), self.lane(), 0.2 * k)['why'], 'clear')
+
+    def test_same_scan_twice_is_not_a_confirmation(self):
+        a, box = A.Avoider(), np.array([[0.65, y] for y in np.linspace(-0.05, 0.05, 11)])
+        for t in (0.0, 0.05, 0.10):                       # camera frames faster than scans: same scan, older
+            self.assertEqual(a.update((box, t, 1.0), self.lane(), t)['why'], 'clear')
+        self.assertEqual(a.update((box, 0.0, 1.0), self.lane(), 0.2)['why'], 'avoiding')
+
+    def test_confirmation_can_be_switched_off(self):
+        box = np.array([[0.65, y] for y in np.linspace(-0.05, 0.05, 11)])
+        self.assertEqual(A.Avoider(confirm=1).update((box, 0.0, 1.0), self.lane(), 0.0)['why'], 'avoiding')
 
 
 class ClosedLoop(unittest.TestCase):

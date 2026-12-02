@@ -11,7 +11,7 @@ Mọi lệnh chạy trong thư mục `jetracer_llm`. Các số (0.45, 0.12, ...)
 ## 1. Nhận xe, chép code (0-15 phút)
 Chụp ảnh xe, ghi số xe và mức pin. Tắt kernel notebook.
 
-    unzip jetracer_llm_v5.zip && cd jetracer_llm
+    unzip jetracer_llm_v9.zip && cd jetracer_llm_v9/jetracer_llm
     python3 -c "import cv2, numpy, jetcam, jetracer; print(cv2.__version__)"
     python3 -m unittest discover -s tests      # phải OK; chậm hơn laptop nhiều, có thể vài phút
 
@@ -36,9 +36,9 @@ Xong: `c.throttle=0`, `exit()`. `--min-throttle` = số vừa ghi + khoảng 0.0
 
     python3 tools/speed_track.py --dry-run --yes --seconds 20 --record rec/dry
 
-Mở `rec/dry/start_check.png`: vùng xanh phải phủ đúng mặt đường. Sai: `--set tol_l=60` hoặc `--set 'line_hue=[0,30]'`.
+Mở `rec/dry/start_check.png`: vùng xanh phải phủ đúng mặt đường, không tràn qua viền trắng. Thiếu: `--set tol_l=85`. Tràn: `--set tol_l=55`. Viền màu khác cam: `--set 'line_hue=[0,30]'`. Thấy `WARNING: the learnt road is bright`: xe đứng trên vệt lóa, dời xe. Xem thêm `XU_LY_LOI.md`.
 
-Đo bằng thước: bề rộng đường, bề rộng xe, trục sau đến mũi xe, cao camera, **cao mặt quét LiDAR**. Đặt xe giữa đoạn thẳng:
+Đo bằng thước: bề rộng đường, bề rộng xe, trục sau đến mũi xe, cao camera, **cao mặt quét LiDAR**, khoảng cách hai chân khung cổng và chiều cao thanh ngang thấp nhất (nếu sa bàn có cổng). Đặt xe giữa đoạn thẳng:
 
     python3 tools/speed_track.py --cam-fit --aset road_w=0.45 --aset cam_h=0.12
 
